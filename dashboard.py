@@ -8,8 +8,10 @@ import unicodedata
 KPI_YEAR = 2026
 KPI_MONTH_NAMES = {
     3: "marzo", 4: "abril", 5: "mayo", 6: "junio",
-    7: "julio", 8: "agosto", 9: "septiembre",
+    7: "julio", 8: "agosto", 9: "septiembre", 10: "octubre",
 }
+KPI_QUOTE_MONTH_NAMES = {**KPI_MONTH_NAMES, 11: "noviembre"}
+KPI_QUOTE_OUTBOUND_ORIGIN = "prospeccion mercadeo"
 KPI_SHEETS_URL = "https://docs.google.com/spreadsheets/d/1AQ9KX-gUW9VcSC3PypbsESPi_YZ939i_CBgVrft2xko/edit"
 KPI_SHEET_IDS = {"LEADS": 1368127647, "COTIZACIONES": 116166388, "FACTURACION": 1076419284}
 # Historical total expressly retained by the user; do not fabricate a source row.
@@ -60,16 +62,14 @@ def kpi_lead_total(month, frame):
 
 
 def kpi_lead_direction(value):
-    """Reporting convention: Angie is inbound and Daniel is outbound."""
+    """Reporting convention: Angie is inbound; all remaining leads are outbound."""
     adviser = " ".join(kpi_text(value).split())
     if adviser == "angie" or (adviser.startswith("angie ") and "trujillo" in adviser.split()):
         return "in"
-    if adviser == "daniel" or (adviser.startswith("daniel ") and "merino" in adviser.split()):
-        return "out"
-    return ""
+    return "out"
 
 
-def kpi_lead_breakdown(frame):
+def kpi_lead_breakdown(frame, total=None):
     # Column C is authoritative; the lowercase duplicate in O is only a fallback.
     owner_columns = [column for column in frame.columns if kpi_text(column) == "propietario del lead"]
     owner_columns.sort(key=lambda column: column != "Propietario del lead")
@@ -77,10 +77,12 @@ def kpi_lead_breakdown(frame):
     for column in owner_columns:
         owners = owners.mask(owners.eq(""), frame[column].map(kpi_text))
     directions = owners.map(kpi_lead_direction)
+    inbound = int(directions.eq("in").sum())
+    total = max(len(frame), int(total)) if total is not None else len(frame)
     return {
-        "in": int(directions.eq("in").sum()),
-        "out": int(directions.eq("out").sum()),
-        "unknown": int(directions.eq("").sum()),
+        "in": inbound,
+        # Includes missing advisers and the user-authorized historical adjustment.
+        "out": total - inbound,
     }
 
 
@@ -118,9 +120,26 @@ def kpi_quotes(frame):
     if date_col is not None:
         result[date_col] = result[date_col].map(kpi_date)
         result["mes_nombre"] = result[date_col].map(
-            lambda date: KPI_MONTH_NAMES.get(date.month, "") if pd.notna(date) and date.year == KPI_YEAR else ""
+            lambda date: KPI_QUOTE_MONTH_NAMES.get(date.month, "")
+            if pd.notna(date) and date.year == KPI_YEAR else ""
         )
     return result
+
+
+def kpi_quote_outbound_mask(frame):
+    """Identify only explicitly labelled marketing-prospecting quotes as outbound."""
+    origin_col = kpi_column(frame, "Origen Empresa", "Origen de negocio")
+    if origin_col is None:
+        return pd.Series(False, index=frame.index, dtype=bool)
+    return frame[origin_col].map(kpi_text).eq(KPI_QUOTE_OUTBOUND_ORIGIN)
+
+
+def kpi_quote_outbound_amount(frame):
+    value_col = kpi_column(frame, "Valor")
+    if value_col is None:
+        return 0.0
+    outbound = kpi_quote_outbound_mask(frame)
+    return float(frame.loc[outbound, value_col].map(kpi_amount).fillna(0).sum())
 
 
 def kpi_billing_detail(frame, value_col):
@@ -160,7 +179,10 @@ def kpi_billing_columns(frame):
 
 
 def kpi_cop(value):
-    return "$" + f"{value:,.0f}".replace(",", ".")
+    if value is None or pd.isna(value):
+        return "—"
+    pesos, cents = f"{value:,.2f}".rsplit(".", 1)
+    return "$" + pesos.replace(",", ".") + ("," + cents if cents != "00" else "")
 
 
 def kpi_record_id(value):
@@ -420,7 +442,8 @@ def load_data():
         )
         df_facturacion_live = pd.read_csv(facturacion_url)
         if (kpi_column(df_facturacion_live, "RAZON SOCIAL") is not None
-                and set(KPI_MONTH_NAMES).issubset(kpi_billing_columns(df_facturacion_live))):
+                and set(range(3, 10)).issubset(kpi_billing_columns(df_facturacion_live))
+                and len(kpi_billing_columns(df_facturacion_live)) >= len(kpi_billing_columns(df_facturacion))):
             df_facturacion = df_facturacion_live
     except Exception:
         pass
@@ -1378,10 +1401,18 @@ def render_kpis_mercadeo():
         gap: 12px;
         align-items: stretch;
     }
-    .kpi-seven-months {
-        grid-template-columns: 92px repeat(7, minmax(0, 1fr));
+    .kpi-months-grid {
+        grid-template-columns: 108px repeat(8, minmax(0, 1fr));
         gap: 8px;
     }
+    .kpi-quote-months-grid {
+        grid-template-columns: 108px repeat(9, minmax(0, 1fr));
+    }
+    .kpi-months-grid > .kpi-mkt-box .kpi-mkt-value {
+        font-size: 22px;
+        white-space: nowrap;
+    }
+    .kpi-month-metric.porcentaje-pendiente { background: #f2f0eb; }
     .kpi-mkt-box {
         text-align: center;
         padding: 15px 10px;
@@ -1484,7 +1515,7 @@ def render_kpis_mercadeo():
         font-weight: 600;
     }
     .kpi-lead-split {
-        min-height: 24px;
+        min-height: 12px;
         font-size: 9px;
         line-height: 1.35;
         font-weight: 500;
@@ -1550,7 +1581,7 @@ def render_kpis_mercadeo():
         letter-spacing: .05em;
     }
     .kpi-billing-card .kpi-mkt-values {
-        grid-template-columns: 92px repeat(7, minmax(0, 1fr));
+        grid-template-columns: 108px repeat(8, minmax(0, 1fr));
         gap: 8px;
     }
     .kpi-billing-card .kpi-month-metric strong {
@@ -1579,14 +1610,28 @@ def render_kpis_mercadeo():
         font-size: 13px;
     }
     .kpi-billing-summary-item strong.positive { color: #3f7f31; }
-    @media (max-width: 1050px) {
-        .kpi-mkt-values { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-        .kpi-billing-card .kpi-mkt-values { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    @media (max-width: 1850px) {
+        .kpi-months-grid, .kpi-billing-card .kpi-mkt-values {
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+        }
+        .kpi-months-grid > .kpi-mkt-box,
+        .kpi-billing-card .kpi-mkt-values > .kpi-mkt-box {
+            grid-column: 1 / -1;
+            padding: 9px 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 12px;
+        }
+        .kpi-months-grid > .kpi-mkt-box .kpi-mkt-label,
+        .kpi-billing-card .kpi-mkt-values > .kpi-mkt-box .kpi-mkt-label { margin-bottom: 0; }
     }
     @media (max-width: 650px) {
         .kpi-card-mkt { padding: 20px 14px; }
         .kpi-mkt-header { gap: 8px; flex-wrap: wrap; }
-        .kpi-mkt-values { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+        .kpi-months-grid, .kpi-billing-card .kpi-mkt-values {
+            grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px;
+        }
         .kpi-mkt-value { font-size: 23px; }
         .kpi-month-metric strong { font-size: 17px; }
         .kpi-billing-summary { grid-template-columns: 1fr; gap: 6px; }
@@ -1594,7 +1639,55 @@ def render_kpis_mercadeo():
     </style>
     """, unsafe_allow_html=True)
     
-    # === HEADER ===
+    # Meses y cifras se calculan desde la misma fuente que abre cada detalle.
+    df_leads = kpi_leads(df_leads_raw)
+    df_cot = kpi_quotes(df_cotizaciones_raw)
+    df_fac = df_facturacion_raw.copy()
+    col_mes_leads = kpi_column(df_leads, "Fecha de asignación al propietario", "Mes")
+    col_calif = kpi_column(df_leads, "Etapa del lead")
+    col_valor_cot = kpi_column(df_cot, "Valor")
+    columnas_facturacion = kpi_billing_columns(df_fac)
+    ultimo_mes = max(KPI_MONTH_NAMES)
+
+    leads_por_mes = {
+        month: df_leads[df_leads[col_mes_leads] == name] if col_mes_leads else df_leads.iloc[0:0]
+        for month, name in KPI_MONTH_NAMES.items()
+    }
+    cotizaciones_por_mes = {
+        month: df_cot[df_cot["mes_nombre"] == name]
+        for month, name in KPI_QUOTE_MONTH_NAMES.items()
+    }
+
+    # Octubre no se presenta como un cero mientras aún no haya registros fuente.
+    valores_leads = {
+        month: kpi_lead_total(KPI_MONTH_NAMES[month], frame)
+        if month < 10 or not frame.empty else None
+        for month, frame in leads_por_mes.items()
+    }
+    valores_conversion = {}
+    detalles_conversion = {}
+    for month, frame in leads_por_mes.items():
+        calificados = sum(kpi_qualified(value) for value in frame[col_calif]) if col_calif else 0
+        valores_conversion[month] = (
+            (calificados / len(frame) * 100) if len(frame) else 0
+        ) if month < 10 or (not frame.empty and col_calif is not None) else None
+        detalles_conversion[month] = f"{calificados}/{len(frame)}"
+
+    valores_cotizados = {
+        month: frame[col_valor_cot].sum() if col_valor_cot else 0
+        for month, frame in cotizaciones_por_mes.items()
+    }
+    for month in (10, 11):
+        if cotizaciones_por_mes[month].empty or col_valor_cot is None:
+            valores_cotizados[month] = None
+
+    octubre_completo = (
+        valores_leads[ultimo_mes] is not None
+        and valores_conversion[ultimo_mes] is not None
+        and valores_cotizados[ultimo_mes] is not None
+        and ultimo_mes in columnas_facturacion
+    )
+    estado_octubre = "Octubre cerrado (1–31)" if octubre_completo else "Octubre pendiente de completar"
     st.markdown(f"""
     <div class="kpi-table-header">
         <div>
@@ -1603,436 +1696,161 @@ def render_kpis_mercadeo():
                 <span style="color:#C7AB72;font-size:20px;">|</span>
                 <h2>KPI's MERCADEO</h2>
             </div>
-            <div class="subtitle">Medición mensual de meses cerrados | Reporte a Gerencia Comercial | Mar–Sep 2026 · Septiembre cerrado (1–30)</div>
+            <div class="subtitle">Medición mensual de meses cerrados | Reporte a Gerencia Comercial | Mar–Oct {KPI_YEAR} · {estado_octubre}</div>
         </div>
     </div>
     """, unsafe_allow_html=True)
-    
     st.markdown("<br>", unsafe_allow_html=True)
-    
-    # === DIAGNÓSTICO AUTOMÁTICO ===
-    hay_problema = df_leads_raw.empty or df_cotizaciones_raw.empty or df_facturacion_raw.empty
-    
-    if hay_problema:
-        st.error("⚠️ **Faltan datos en una o más hojas: LEADS, COTIZACIONES o FACTURACION**")
-        st.write("**Hojas disponibles en el archivo Google Sheets:**")
-        st.code(sheet_names_available)
-        st.write("**Buscando hojas con nombres similares...**")
-        # Intentar encontrar hojas similares
-        similares_leads = [s for s in sheet_names_available if 'lead' in s.lower() or 'hubspot' in s.lower()]
-        similares_cot = [s for s in sheet_names_available if 'cot' in s.lower() or 'presupuesto' in s.lower()]
-        similares_fac = [s for s in sheet_names_available if 'fact' in s.lower() or 'venta' in s.lower() or 'ingreso' in s.lower()]
-        if similares_leads:
-            st.write(f"Posibles hojas de LEADS: {similares_leads}")
-        if similares_cot:
-            st.write(f"Posibles hojas de cotizaciones: {similares_cot}")
-        if similares_fac:
-            st.write(f"Posibles hojas de facturacion: {similares_fac}")
-        st.warning("Revisa los nombres de hojas y recarga")
-    else:
-        # Mostrar resumen en verde si todo OK
-        with st.expander("✅ Diagnóstico de datos", expanded=False):
-            st.write(f"**LEADS:** {len(df_leads_raw)} filas, columnas: {list(df_leads_raw.columns) if not df_leads_raw.empty else 'N/A'}")
-            st.write(f"**cotizaciones:** {len(df_cotizaciones_raw)} filas, columnas: {list(df_cotizaciones_raw.columns) if not df_cotizaciones_raw.empty else 'N/A'}")
-            st.write(f"**facturacion:** {len(df_facturacion_raw)} filas, columnas: {list(df_facturacion_raw.columns) if not df_facturacion_raw.empty else 'N/A'}")
-    
-    # === DETECCIÓN DE COLUMNAS EN LEADS ===
-    # Columna L = mes de atribución; conservar la atribución histórica de ferias.
-    # Columna H (índice 7) = Etapa del lead = CALIFICACIÓN
-    df_leads = kpi_leads(df_leads_raw)
-    leads_marzo = leads_abril = leads_mayo = leads_junio = leads_julio = leads_agosto = 0
-    leads_septiembre = 0
-    pct_marzo = pct_abril = pct_mayo = pct_junio = pct_julio = pct_agosto = 0
-    col_mes_leads = None
-    col_calif = None
-    
-    if not df_leads.empty:
-        col_mes_leads = kpi_column(df_leads, "Fecha de asignación al propietario", "Mes")
-        col_calif = kpi_column(df_leads, "Etapa del lead")
-        
-        # Calcular leads por mes
-        if col_mes_leads:
-            df_leads[col_mes_leads] = df_leads[col_mes_leads].fillna('').astype(str).str.strip().str.lower()
-            leads_marzo = len(df_leads[df_leads[col_mes_leads] == 'marzo'])
-            leads_abril = len(df_leads[df_leads[col_mes_leads] == 'abril'])
-            leads_mayo = kpi_lead_total("mayo", df_leads[df_leads[col_mes_leads] == 'mayo'])
-            leads_junio = len(df_leads[df_leads[col_mes_leads] == 'junio'])
-            leads_julio = len(df_leads[df_leads[col_mes_leads] == 'julio'])
-            leads_agosto = len(df_leads[df_leads[col_mes_leads] == 'agosto'])
-            leads_septiembre = len(df_leads[df_leads[col_mes_leads] == 'septiembre'])
-                
-            pct_marzo = (leads_marzo / METAS["leads"]) * 100 if METAS["leads"] > 0 else 0
-            pct_abril = (leads_abril / METAS["leads"]) * 100 if METAS["leads"] > 0 else 0
-            pct_mayo = (leads_mayo / METAS["leads"]) * 100 if METAS["leads"] > 0 else 0
-            pct_junio = (leads_junio / METAS["leads"]) * 100 if METAS["leads"] > 0 else 0
-            pct_julio = (leads_julio / METAS["leads"]) * 100 if METAS["leads"] > 0 else 0
-            pct_agosto = (leads_agosto / METAS["leads"]) * 100 if METAS["leads"] > 0 else 0
 
-    pct_septiembre = (leads_septiembre / METAS["leads"]) * 100 if METAS["leads"] > 0 else 0
-    
+    if df_leads_raw.empty or df_cotizaciones_raw.empty or df_facturacion_raw.empty:
+        st.error("⚠️ Faltan datos en una o más hojas: LEADS, COTIZACIONES o FACTURACION.")
+        st.code(sheet_names_available)
+    else:
+        with st.expander("✅ Diagnóstico de datos", expanded=False):
+            st.write(f"**LEADS:** {len(df_leads_raw)} filas, columnas: {list(df_leads_raw.columns)}")
+            st.write(f"**cotizaciones:** {len(df_cotizaciones_raw)} filas, columnas: {list(df_cotizaciones_raw.columns)}")
+            st.write(f"**facturacion:** {len(df_facturacion_raw)} filas, columnas: {list(df_facturacion_raw.columns)}")
+    if not octubre_completo:
+        st.info("Octubre está pendiente de completar en las hojas fuente. Los indicadores sin datos muestran «Pendiente», no un cero supuesto.")
+
+    def format_currency(value):
+        if value is None:
+            return "—"
+        if value >= 1_000_000_000:
+            return "$" + f"{value / 1_000_000_000:.1f}B"
+        if value >= 1_000_000:
+            return "$" + f"{value / 1_000_000:.1f}M"
+        if value >= 1_000:
+            return "$" + f"{value / 1_000:.0f}K"
+        return "$" + f"{value:,.0f}"
+
     def get_pct_class(pct):
-        if pct >= 100: return "porcentaje-alto", "pct-green"
-        elif pct >= 60: return "porcentaje-medio", "pct-yellow"
-        else: return "porcentaje-bajo", "pct-red"
+        if pct is None:
+            return "porcentaje-pendiente", ""
+        if pct >= 100:
+            return "porcentaje-alto", "pct-green"
+        if pct >= 60:
+            return "porcentaje-medio", "pct-yellow"
+        return "porcentaje-bajo", "pct-red"
 
     def round_pct(pct):
         """Redondeo comercial: 62.5 se presenta como 63, no 62."""
         return int(float(pct) + 0.5)
-    
-    class_marzo, val_class_marzo = get_pct_class(pct_marzo)
-    class_abril, val_class_abril = get_pct_class(pct_abril)
-    class_mayo, val_class_mayo = get_pct_class(pct_mayo)
-    class_junio, val_class_junio = get_pct_class(pct_junio)
-    class_julio, val_class_julio = get_pct_class(pct_julio)
-    class_agosto, val_class_agosto = get_pct_class(pct_agosto)
-    class_septiembre, val_class_septiembre = get_pct_class(pct_septiembre)
 
-    meses_leads = [
-        ("MAR", leads_marzo, pct_marzo, class_marzo, val_class_marzo, False),
-        ("ABR", leads_abril, pct_abril, class_abril, val_class_abril, False),
-        ("MAY", leads_mayo, pct_mayo, class_mayo, val_class_mayo, False),
-        ("JUN", leads_junio, pct_junio, class_junio, val_class_junio, False),
-        ("JUL", leads_julio, pct_julio, class_julio, val_class_julio, False),
-        ("AGO", leads_agosto, pct_agosto, class_agosto, val_class_agosto, False),
-        ("SEP", leads_septiembre, pct_septiembre, class_septiembre, val_class_septiembre, True),
-    ]
-    nombres_meses_leads = {name[:3].upper(): name for name in KPI_MONTH_NAMES.values()}
-    meses_leads_html = []
-    for mes, real, pct, pct_class, value_class, is_latest in meses_leads:
-        df_mes = (
-            df_leads[df_leads[col_mes_leads] == nombres_meses_leads[mes]]
-            if col_mes_leads else df_leads.iloc[0:0]
+    def render_metric_card(
+        title, target, values, formatter, details=None, billing=False, summary="",
+        month_names=KPI_MONTH_NAMES, badges=None, meta_text=None, grid_class="",
+    ):
+        months_html = []
+        latest_month = max(month_names)
+        for month, name in month_names.items():
+            real = values.get(month)
+            pct = real / target * 100 if real is not None and target else None
+            pct_class, value_class = get_pct_class(pct)
+            is_latest = month == latest_month
+            extra = ""
+            if real is None:
+                extra = '<small class="kpi-month-detail">Pendiente</small>'
+            elif details and month in details:
+                extra = details[month]
+            badge_text = badges.get(month) if badges else None
+            if billing and is_latest and real is not None:
+                badge_text = "CERRADO"
+            badge = f'<span class="kpi-latest-badge">{badge_text}</span>' if badge_text else ""
+            months_html.append(
+                f'<div class="kpi-month-card{" is-latest" if is_latest else ""}">'
+                f'<div class="kpi-month-name">{name[:3].upper()}{badge}</div>'
+                '<div class="kpi-month-metrics">'
+                f'<div class="kpi-month-metric"><span>Real</span><strong>{formatter(real) if real is not None else "—"}</strong>{extra}</div>'
+                f'<div class="kpi-month-metric {pct_class}"><span>Cumpl.</span>'
+                f'<strong class="{value_class}">{str(round_pct(pct)) + "%" if pct is not None else "—"}</strong></div>'
+                '</div></div>'
+            )
+        meta_text = meta_text or f"Meta mensual: {formatter(target)}"
+        card_class = "kpi-card-mkt kpi-billing-card" if billing else "kpi-card-mkt"
+        if billing:
+            meta_text = f'{"Octubre cerrado" if values.get(latest_month) is not None else "Octubre pendiente"} · Meta: {formatter(target)}'
+            title_html = f'<div class="kpi-billing-title-wrap"><div class="kpi-mkt-title">{title}</div><span class="kpi-audited-badge">Google Sheets</span></div>'
+        else:
+            title_html = f'<div class="kpi-mkt-title">{title}</div>'
+        st.markdown(
+            f'<div class="{card_class}"><div class="kpi-mkt-header">{title_html}'
+            f'<div class="kpi-mkt-meta">{meta_text}</div></div>'
+            f'<div class="kpi-mkt-values kpi-months-grid {grid_class}"><div class="kpi-mkt-box">'
+            f'<div class="kpi-mkt-label">Meta</div><div class="kpi-mkt-value">{formatter(target)}</div></div>'
+            + "".join(months_html) + '</div>' + summary + '</div>',
+            unsafe_allow_html=True,
         )
-        desglose = kpi_lead_breakdown(df_mes)
-        sin_clasificar = desglose["unknown"] + max(0, real - len(df_mes))
-        detalle = f'in: {desglose["in"]}, out: {desglose["out"]}'
-        if sin_clasificar:
-            detalle += f'<br>sin clasificar: {sin_clasificar}'
-        meses_leads_html.append(
-            f'<div class="kpi-month-card{" is-latest" if is_latest else ""}">'
-            f'<div class="kpi-month-name">{mes}</div>'
-            f'<div class="kpi-month-metrics">'
-            f'<div class="kpi-month-metric"><span>Real</span><strong>{real}</strong>'
-            '<small class="kpi-month-detail kpi-lead-split" '
-            'title="Por asesor registrado: Angie Trujillo = inbound; Daniel Meriño = outbound">'
-            f'{detalle}</small></div>'
-            f'<div class="kpi-month-metric {pct_class}"><span>Cumpl.</span><strong class="{value_class}">{round_pct(pct)}%</strong></div>'
-            f'</div></div>'
-        )
-    meses_leads_html = "".join(meses_leads_html)
-    
-    st.markdown(f"""
-    <div class="kpi-card-mkt">
-        <div class="kpi-mkt-header">
-            <div class="kpi-mkt-title">Leads nuevos cargados en HubSpot</div>
-            <div class="kpi-mkt-meta">Meta mensual: {METAS['leads']}</div>
-        </div>
-        <div class="kpi-mkt-values kpi-seven-months">
-            <div class="kpi-mkt-box">
-                <div class="kpi-mkt-label">Meta</div>
-                <div class="kpi-mkt-value">{METAS['leads']}</div>
-            </div>
-            {meses_leads_html}
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-    
-    # Botones detalle Leads
-    c1, c2, c3, c4, c5, c6, c7 = st.columns(7)
-    with c1:
-        if st.button("🔍 Ver detalle Marzo", key="btn_leads_mar", use_container_width=True):
-            df_mar_fil = df_leads[df_leads[col_mes_leads] == 'marzo'] if col_mes_leads else pd.DataFrame()
-            show_detalle_leads_mes("marzo", df_mar_fil)
-    with c2:
-        if st.button("🔍 Ver detalle Abril", key="btn_leads_abr", use_container_width=True):
-            df_abr_fil = df_leads[df_leads[col_mes_leads] == 'abril'] if col_mes_leads else pd.DataFrame()
-            show_detalle_leads_mes("abril", df_abr_fil)
-    with c3:
-        if st.button("🔍 Ver detalle Mayo", key="btn_leads_may", use_container_width=True):
-            df_may_fil = df_leads[df_leads[col_mes_leads] == 'mayo'] if col_mes_leads else pd.DataFrame()
-            show_detalle_leads_mes("mayo", df_may_fil)
-    with c4:
-        if st.button("🔍 Ver detalle Junio", key="btn_leads_jun", use_container_width=True):
-            df_jun_fil = df_leads[df_leads[col_mes_leads] == 'junio'] if col_mes_leads else pd.DataFrame()
-            show_detalle_leads_mes("junio", df_jun_fil)
-    with c5:
-        if st.button("🔍 Ver detalle Julio", key="btn_leads_jul", use_container_width=True):
-            df_jul_fil = df_leads[df_leads[col_mes_leads] == 'julio'] if col_mes_leads else pd.DataFrame()
-            show_detalle_leads_mes("julio", df_jul_fil)
-    with c6:
-        if st.button("🔍 Ver detalle Agosto", key="btn_leads_ago", use_container_width=True):
-            df_ago_fil = df_leads[df_leads[col_mes_leads] == 'agosto'] if col_mes_leads else pd.DataFrame()
-            show_detalle_leads_mes("agosto", df_ago_fil)
-    with c7:
-        if st.button("🔍 Ver detalle Septiembre", key="btn_leads_sep", use_container_width=True):
-            df_sep_fil = df_leads[df_leads[col_mes_leads] == 'septiembre'] if col_mes_leads else pd.DataFrame()
-            show_detalle_leads_mes("septiembre", df_sep_fil)
 
-    st.markdown("<br>", unsafe_allow_html=True)
-    
-    # === INDICADOR 2: TASA CONVERSIÓN ===
-    # Columna H (índice 7) = Etapa del lead
-    # Coincidencia exacta: "Descalificado" no cuenta como "Calificado".
-    tasa_marzo = tasa_abril = tasa_mayo = tasa_junio = tasa_julio = tasa_agosto = 0
-    calif_marzo = calif_abril = calif_mayo = calif_junio = calif_julio = calif_agosto = 0
-    total_marzo = total_abril = total_mayo = total_junio = total_julio = total_agosto = 0
-    calif_septiembre = total_septiembre = tasa_septiembre = 0
-    
-    if not df_leads.empty and col_mes_leads and col_calif:
-        def es_calificado(val):
-            return kpi_qualified(val)
-        
-        # Marzo
-        df_marzo = df_leads[df_leads[col_mes_leads] == 'marzo']
-        total_marzo = len(df_marzo)
-        calif_marzo = len(df_marzo[df_marzo[col_calif].apply(es_calificado)])
-        tasa_marzo = (calif_marzo / total_marzo * 100) if total_marzo > 0 else 0
-        
-        # Abril
-        df_abril = df_leads[df_leads[col_mes_leads] == 'abril']
-        total_abril = len(df_abril)
-        calif_abril = len(df_abril[df_abril[col_calif].apply(es_calificado)])
-        tasa_abril = (calif_abril / total_abril * 100) if total_abril > 0 else 0
+    def render_detail_buttons(prefix, frames, values, handler, month_names=KPI_MONTH_NAMES):
+        months = list(month_names.items())
+        for start in range(0, len(months), 4):
+            columns = st.columns(4)
+            for column, (month, name) in zip(columns, months[start:start + 4]):
+                with column:
+                    if st.button(
+                        f"🔍 Ver detalle {name.capitalize()}",
+                        key=f"btn_{prefix}_{name[:3]}",
+                        use_container_width=True,
+                        disabled=values.get(month) is None,
+                    ):
+                        handler(name, frames[month])
+        st.markdown("<br>", unsafe_allow_html=True)
 
-        # Mayo
-        df_mayo = df_leads[df_leads[col_mes_leads] == 'mayo']
-        total_mayo = len(df_mayo)
-        calif_mayo = len(df_mayo[df_mayo[col_calif].apply(es_calificado)])
-        tasa_mayo = (calif_mayo / total_mayo * 100) if total_mayo > 0 else 0
-
-        # Junio
-        df_junio = df_leads[df_leads[col_mes_leads] == 'junio']
-        total_junio = len(df_junio)
-        calif_junio = len(df_junio[df_junio[col_calif].apply(es_calificado)])
-        tasa_junio = (calif_junio / total_junio * 100) if total_junio > 0 else 0
-
-        # Julio
-        df_julio = df_leads[df_leads[col_mes_leads] == 'julio']
-        total_julio = len(df_julio)
-        calif_julio = len(df_julio[df_julio[col_calif].apply(es_calificado)])
-        tasa_julio = (calif_julio / total_julio * 100) if total_julio > 0 else 0
-
-        # Agosto
-        df_agosto = df_leads[df_leads[col_mes_leads] == 'agosto']
-        total_agosto = len(df_agosto)
-        calif_agosto = len(df_agosto[df_agosto[col_calif].apply(es_calificado)])
-        tasa_agosto = (calif_agosto / total_agosto * 100) if total_agosto > 0 else 0
-
-        df_septiembre = df_leads[df_leads[col_mes_leads] == 'septiembre']
-        total_septiembre = len(df_septiembre)
-        calif_septiembre = len(df_septiembre[df_septiembre[col_calif].apply(es_calificado)])
-        tasa_septiembre = (calif_septiembre / total_septiembre * 100) if total_septiembre > 0 else 0
-    
-    pct_tasa_marzo = (tasa_marzo / METAS["tasa_conversion"]) * 100 if METAS["tasa_conversion"] > 0 else 0
-    pct_tasa_abril = (tasa_abril / METAS["tasa_conversion"]) * 100 if METAS["tasa_conversion"] > 0 else 0
-    pct_tasa_mayo = (tasa_mayo / METAS["tasa_conversion"]) * 100 if METAS["tasa_conversion"] > 0 else 0
-    pct_tasa_junio = (tasa_junio / METAS["tasa_conversion"]) * 100 if METAS["tasa_conversion"] > 0 else 0
-    pct_tasa_julio = (tasa_julio / METAS["tasa_conversion"]) * 100 if METAS["tasa_conversion"] > 0 else 0
-    pct_tasa_agosto = (tasa_agosto / METAS["tasa_conversion"]) * 100 if METAS["tasa_conversion"] > 0 else 0
-    pct_tasa_septiembre = (tasa_septiembre / METAS["tasa_conversion"]) * 100 if METAS["tasa_conversion"] > 0 else 0
-    
-    class_tasa_marzo, val_class_tasa_marzo = get_pct_class(pct_tasa_marzo)
-    class_tasa_abril, val_class_tasa_abril = get_pct_class(pct_tasa_abril)
-    class_tasa_mayo, val_class_tasa_mayo = get_pct_class(pct_tasa_mayo)
-    class_tasa_junio, val_class_tasa_junio = get_pct_class(pct_tasa_junio)
-    class_tasa_julio, val_class_tasa_julio = get_pct_class(pct_tasa_julio)
-    class_tasa_agosto, val_class_tasa_agosto = get_pct_class(pct_tasa_agosto)
-    class_tasa_septiembre, val_class_tasa_septiembre = get_pct_class(pct_tasa_septiembre)
-
-    meses_conversion = [
-        ("MAR", tasa_marzo, calif_marzo, total_marzo, pct_tasa_marzo, class_tasa_marzo, val_class_tasa_marzo, False),
-        ("ABR", tasa_abril, calif_abril, total_abril, pct_tasa_abril, class_tasa_abril, val_class_tasa_abril, False),
-        ("MAY", tasa_mayo, calif_mayo, total_mayo, pct_tasa_mayo, class_tasa_mayo, val_class_tasa_mayo, False),
-        ("JUN", tasa_junio, calif_junio, total_junio, pct_tasa_junio, class_tasa_junio, val_class_tasa_junio, False),
-        ("JUL", tasa_julio, calif_julio, total_julio, pct_tasa_julio, class_tasa_julio, val_class_tasa_julio, False),
-        ("AGO", tasa_agosto, calif_agosto, total_agosto, pct_tasa_agosto, class_tasa_agosto, val_class_tasa_agosto, False),
-        ("SEP", tasa_septiembre, calif_septiembre, total_septiembre, pct_tasa_septiembre, class_tasa_septiembre, val_class_tasa_septiembre, True),
-    ]
-    meses_conversion_html = "".join(
-        f'<div class="kpi-month-card{" is-latest" if is_latest else ""}">'
-        f'<div class="kpi-month-name">{mes}</div>'
-        f'<div class="kpi-month-metrics">'
-        f'<div class="kpi-month-metric"><span>Real</span><strong>{tasa:.1f}%</strong>'
-        f'<small class="kpi-month-detail">{calificados}/{total}</small></div>'
-        f'<div class="kpi-month-metric {pct_class}"><span>Cumpl.</span>'
-        f'<strong class="{value_class}">{round_pct(cumplimiento)}%</strong></div>'
-        f'</div></div>'
-        for mes, tasa, calificados, total, cumplimiento, pct_class, value_class, is_latest in meses_conversion
+    detalles_leads = {}
+    for month, frame in leads_por_mes.items():
+        if valores_leads[month] is not None:
+            desglose = kpi_lead_breakdown(frame, valores_leads[month])
+            detalles_leads[month] = (
+                '<small class="kpi-month-detail kpi-lead-split" '
+                'title="Por asesor registrado: Angie Trujillo = inbound; Daniel y los demás = outbound">'
+                f'in: {desglose["in"]}, out: {desglose["out"]}</small>'
+            )
+    render_metric_card(
+        "Leads nuevos cargados en HubSpot", METAS["leads"], valores_leads,
+        str, detalles_leads,
     )
-    
-    st.markdown(f"""
-    <div class="kpi-card-mkt">
-        <div class="kpi-mkt-header">
-            <div class="kpi-mkt-title">Tasa de conversión lead a oportunidad</div>
-            <div class="kpi-mkt-meta">Meta mensual: {METAS['tasa_conversion']}%</div>
-        </div>
-        <div class="kpi-mkt-values kpi-seven-months">
-            <div class="kpi-mkt-box">
-                <div class="kpi-mkt-label">Meta</div>
-                <div class="kpi-mkt-value">{METAS['tasa_conversion']}%</div>
-            </div>
-            {meses_conversion_html}
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-    
-    # Botones detalle Conversión
-    c1, c2, c3, c4, c5, c6, c7 = st.columns(7)
-    with c1:
-        if st.button("🔍 Ver detalle Marzo", key="btn_conv_mar", use_container_width=True):
-            df_mar_all = df_leads[df_leads[col_mes_leads] == 'marzo'] if col_mes_leads else pd.DataFrame()
-            show_detalle_conversion("marzo", df_mar_all)
-    with c2:
-        if st.button("🔍 Ver detalle Abril", key="btn_conv_abr", use_container_width=True):
-            df_abr_all = df_leads[df_leads[col_mes_leads] == 'abril'] if col_mes_leads else pd.DataFrame()
-            show_detalle_conversion("abril", df_abr_all)
-    with c3:
-        if st.button("🔍 Ver detalle Mayo", key="btn_conv_may", use_container_width=True):
-            df_may_all = df_leads[df_leads[col_mes_leads] == 'mayo'] if col_mes_leads else pd.DataFrame()
-            show_detalle_conversion("mayo", df_may_all)
-    with c4:
-        if st.button("🔍 Ver detalle Junio", key="btn_conv_jun", use_container_width=True):
-            df_jun_all = df_leads[df_leads[col_mes_leads] == 'junio'] if col_mes_leads else pd.DataFrame()
-            show_detalle_conversion("junio", df_jun_all)
-    with c5:
-        if st.button("🔍 Ver detalle Julio", key="btn_conv_jul", use_container_width=True):
-            df_jul_all = df_leads[df_leads[col_mes_leads] == 'julio'] if col_mes_leads else pd.DataFrame()
-            show_detalle_conversion("julio", df_jul_all)
-    with c6:
-        if st.button("🔍 Ver detalle Agosto", key="btn_conv_ago", use_container_width=True):
-            df_ago_all = df_leads[df_leads[col_mes_leads] == 'agosto'] if col_mes_leads else pd.DataFrame()
-            show_detalle_conversion("agosto", df_ago_all)
-    with c7:
-        if st.button("🔍 Ver detalle Septiembre", key="btn_conv_sep", use_container_width=True):
-            df_sep_all = df_leads[df_leads[col_mes_leads] == 'septiembre'] if col_mes_leads else pd.DataFrame()
-            show_detalle_conversion("septiembre", df_sep_all)
-    
-    st.markdown("<br>", unsafe_allow_html=True)
-    
-    # === INDICADOR 3: NEGOCIOS COTIZADOS (A-H según especificación) ===
-    # Columna F (índice 5) = Valor
-    # Columna G (índice 6) = Fecha de atribución mensual del negocio
-    df_cot = kpi_quotes(df_cotizaciones_raw)
-    cot_marzo = cot_abril = cot_mayo = cot_junio = cot_julio = cot_agosto = 0
-    cot_septiembre = 0
-    
-    if not df_cot.empty and kpi_column(df_cot, "Valor") is not None:
-        col_valor_cot = kpi_column(df_cot, "Valor")
-        
-        cot_marzo = df_cot[df_cot['mes_nombre'] == 'marzo'][col_valor_cot].sum()
-        cot_abril = df_cot[df_cot['mes_nombre'] == 'abril'][col_valor_cot].sum()
-        cot_mayo = df_cot[df_cot['mes_nombre'] == 'mayo'][col_valor_cot].sum()
-        cot_junio = df_cot[df_cot['mes_nombre'] == 'junio'][col_valor_cot].sum()
-        cot_julio = df_cot[df_cot['mes_nombre'] == 'julio'][col_valor_cot].sum()
-        cot_agosto = df_cot[df_cot['mes_nombre'] == 'agosto'][col_valor_cot].sum()
-        cot_septiembre = df_cot[df_cot['mes_nombre'] == 'septiembre'][col_valor_cot].sum()
-    
-    def format_currency(val):
-        if val >= 1_000_000_000:
-            return f"${val/1_000_000_000:.1f}B"
-        elif val >= 1_000_000:
-            return f"${val/1_000_000:.1f}M"
-        elif val >= 1_000:
-            return f"${val/1_000:.0f}K"
-        return f"${val:,.0f}"
-    
-    pct_cot_marzo = (cot_marzo / METAS["negocios_cotizados"]) * 100 if METAS["negocios_cotizados"] > 0 else 0
-    pct_cot_abril = (cot_abril / METAS["negocios_cotizados"]) * 100 if METAS["negocios_cotizados"] > 0 else 0
-    pct_cot_mayo = (cot_mayo / METAS["negocios_cotizados"]) * 100 if METAS["negocios_cotizados"] > 0 else 0
-    pct_cot_junio = (cot_junio / METAS["negocios_cotizados"]) * 100 if METAS["negocios_cotizados"] > 0 else 0
-    pct_cot_julio = (cot_julio / METAS["negocios_cotizados"]) * 100 if METAS["negocios_cotizados"] > 0 else 0
-    pct_cot_agosto = (cot_agosto / METAS["negocios_cotizados"]) * 100 if METAS["negocios_cotizados"] > 0 else 0
-    pct_cot_septiembre = (cot_septiembre / METAS["negocios_cotizados"]) * 100 if METAS["negocios_cotizados"] > 0 else 0
-    
-    class_cot_marzo, val_class_cot_marzo = get_pct_class(pct_cot_marzo)
-    class_cot_abril, val_class_cot_abril = get_pct_class(pct_cot_abril)
-    class_cot_mayo, val_class_cot_mayo = get_pct_class(pct_cot_mayo)
-    class_cot_junio, val_class_cot_junio = get_pct_class(pct_cot_junio)
-    class_cot_julio, val_class_cot_julio = get_pct_class(pct_cot_julio)
-    class_cot_agosto, val_class_cot_agosto = get_pct_class(pct_cot_agosto)
-    class_cot_septiembre, val_class_cot_septiembre = get_pct_class(pct_cot_septiembre)
+    render_detail_buttons("leads", leads_por_mes, valores_leads, show_detalle_leads_mes)
 
-    meses_cot = [
-        ("MAR", cot_marzo, pct_cot_marzo, class_cot_marzo, val_class_cot_marzo, False),
-        ("ABR", cot_abril, pct_cot_abril, class_cot_abril, val_class_cot_abril, False),
-        ("MAY", cot_mayo, pct_cot_mayo, class_cot_mayo, val_class_cot_mayo, False),
-        ("JUN", cot_junio, pct_cot_junio, class_cot_junio, val_class_cot_junio, False),
-        ("JUL", cot_julio, pct_cot_julio, class_cot_julio, val_class_cot_julio, False),
-        ("AGO", cot_agosto, pct_cot_agosto, class_cot_agosto, val_class_cot_agosto, False),
-        ("SEP", cot_septiembre, pct_cot_septiembre, class_cot_septiembre, val_class_cot_septiembre, True),
-    ]
-    meses_cot_html = "".join(
-        f'<div class="kpi-month-card{" is-latest" if is_latest else ""}">'
-        f'<div class="kpi-month-name">{mes}</div>'
-        f'<div class="kpi-month-metrics">'
-        f'<div class="kpi-month-metric"><span>Real</span><strong>{format_currency(real)}</strong></div>'
-        f'<div class="kpi-month-metric {pct_class}"><span>Cumpl.</span><strong class="{value_class}">{round_pct(pct)}%</strong></div>'
-        f'</div></div>'
-        for mes, real, pct, pct_class, value_class, is_latest in meses_cot
+    conversion_html = {
+        month: f'<small class="kpi-month-detail">{detail}</small>'
+        for month, detail in detalles_conversion.items()
+    }
+    render_metric_card(
+        "Tasa de conversión lead a oportunidad", METAS["tasa_conversion"],
+        valores_conversion, lambda value: f"{value:.1f}%", conversion_html,
     )
-    
-    st.markdown(f"""
-    <div class="kpi-card-mkt">
-        <div class="kpi-mkt-header">
-            <div class="kpi-mkt-title">Negocios cotizados generados por mercadeo</div>
-            <div class="kpi-mkt-meta">Meta mensual: {format_currency(METAS['negocios_cotizados'])}</div>
-        </div>
-        <div class="kpi-mkt-values kpi-seven-months">
-            <div class="kpi-mkt-box">
-                <div class="kpi-mkt-label">Meta</div>
-                <div class="kpi-mkt-value">{format_currency(METAS['negocios_cotizados'])}</div>
-            </div>
-            {meses_cot_html}
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-    
-    # Botones detalle Cotizaciones
-    c1, c2, c3, c4, c5, c6, c7 = st.columns(7)
-    with c1:
-        if st.button("🔍 Ver detalle Marzo", key="btn_cot_mar", use_container_width=True):
-            df_cot_mar = df_cot[df_cot['mes_nombre'] == 'marzo']
-            show_detalle_cotizaciones("marzo", df_cot_mar)
-    with c2:
-        if st.button("🔍 Ver detalle Abril", key="btn_cot_abr", use_container_width=True):
-            df_cot_abr = df_cot[df_cot['mes_nombre'] == 'abril']
-            show_detalle_cotizaciones("abril", df_cot_abr)
-    with c3:
-        if st.button("🔍 Ver detalle Mayo", key="btn_cot_may", use_container_width=True):
-            df_cot_may = df_cot[df_cot['mes_nombre'] == 'mayo']
-            show_detalle_cotizaciones("mayo", df_cot_may)
-    with c4:
-        if st.button("🔍 Ver detalle Junio", key="btn_cot_jun", use_container_width=True):
-            df_cot_jun = df_cot[df_cot['mes_nombre'] == 'junio']
-            show_detalle_cotizaciones("junio", df_cot_jun)
-    with c5:
-        if st.button("🔍 Ver detalle Julio", key="btn_cot_jul", use_container_width=True):
-            df_cot_jul = df_cot[df_cot['mes_nombre'] == 'julio']
-            show_detalle_cotizaciones("julio", df_cot_jul)
-    with c6:
-        if st.button("🔍 Ver detalle Agosto", key="btn_cot_ago", use_container_width=True):
-            df_cot_ago = df_cot[df_cot['mes_nombre'] == 'agosto']
-            show_detalle_cotizaciones("agosto", df_cot_ago)
-    with c7:
-        if st.button("🔍 Ver detalle Septiembre", key="btn_cot_sep", use_container_width=True):
-            df_cot_sep = df_cot[df_cot['mes_nombre'] == 'septiembre']
-            show_detalle_cotizaciones("septiembre", df_cot_sep)
-    
-    st.markdown("<br>", unsafe_allow_html=True)
-    
-    # === INDICADOR 4: NEGOCIOS FACTURADOS ===
-    df_fac = df_facturacion_raw.copy()
-    fac_marzo = fac_abril = fac_mayo = fac_junio = fac_julio = fac_agosto = 0
-    fac_septiembre = 0
-    col_marzo_fac = col_abril_fac = col_mayo_fac = col_junio_fac = col_julio_fac = col_agosto_fac = col_septiembre_fac = None
+    render_detail_buttons("conv", leads_por_mes, valores_conversion, show_detalle_conversion)
 
-    def limpiar_valor_facturacion(serie):
-        return serie.map(kpi_amount).fillna(0)
-    
-    columnas_facturacion = kpi_billing_columns(df_fac)
+    detalles_cotizados = {}
+    for month, frame in cotizaciones_por_mes.items():
+        if kpi_quote_outbound_mask(frame).any():
+            detalles_cotizados[month] = (
+                '<small class="kpi-month-detail" '
+                'title="Origen de negocio exacto: Prospección mercadeo">'
+                f'out identificado: {kpi_cop(kpi_quote_outbound_amount(frame))}</small>'
+            )
+    render_metric_card(
+        "Negocios cotizados generados por mercadeo", METAS["negocios_cotizados"],
+        valores_cotizados, format_currency, detalles_cotizados,
+        month_names=KPI_QUOTE_MONTH_NAMES,
+        badges={11: "PARCIAL"},
+        meta_text=(
+            "Noviembre parcial · Aportaciones cargadas; no cierre mensual · "
+            f"Meta: {format_currency(METAS['negocios_cotizados'])}"
+        ),
+        grid_class="kpi-quote-months-grid",
+    )
+    render_detail_buttons(
+        "cot", cotizaciones_por_mes, valores_cotizados, show_detalle_cotizaciones,
+        month_names=KPI_QUOTE_MONTH_NAMES,
+    )
+
+    # Los meses históricos deben existir; octubre puede permanecer pendiente hasta
+    # que se agregue su columna, sin borrar ni presentar como cero los anteriores.
     meses_sin_columna = [
         name.capitalize() for month, name in KPI_MONTH_NAMES.items()
-        if month not in columnas_facturacion
+        if month < 10 and month not in columnas_facturacion
     ]
     if meses_sin_columna:
         st.error(
@@ -2042,138 +1860,36 @@ def render_kpis_mercadeo():
         )
         return
 
-    if not df_fac.empty:
-        # Both sources use the same month map, including typed Excel date headers.
-        (col_marzo_fac, col_abril_fac, col_mayo_fac, col_junio_fac,
-         col_julio_fac, col_agosto_fac, col_septiembre_fac) = (
-            columnas_facturacion[month] for month in KPI_MONTH_NAMES
-        )
-        
-        # Calcular totales
-        if col_marzo_fac:
-            df_fac[col_marzo_fac] = limpiar_valor_facturacion(df_fac[col_marzo_fac])
-            fac_marzo = df_fac[col_marzo_fac].sum()
-        if col_abril_fac:
-            df_fac[col_abril_fac] = limpiar_valor_facturacion(df_fac[col_abril_fac])
-            fac_abril = df_fac[col_abril_fac].sum()
-        if col_mayo_fac:
-            df_fac[col_mayo_fac] = limpiar_valor_facturacion(df_fac[col_mayo_fac])
-            fac_mayo = df_fac[col_mayo_fac].sum()
-        if col_junio_fac:
-            df_fac[col_junio_fac] = limpiar_valor_facturacion(df_fac[col_junio_fac])
-            fac_junio = df_fac[col_junio_fac].sum()
-        if col_julio_fac:
-            df_fac[col_julio_fac] = limpiar_valor_facturacion(df_fac[col_julio_fac])
-            fac_julio = df_fac[col_julio_fac].sum()
-        if col_agosto_fac:
-            df_fac[col_agosto_fac] = limpiar_valor_facturacion(df_fac[col_agosto_fac])
-            fac_agosto = df_fac[col_agosto_fac].sum()
-        if col_septiembre_fac:
-            df_fac[col_septiembre_fac] = limpiar_valor_facturacion(df_fac[col_septiembre_fac])
-            fac_septiembre = df_fac[col_septiembre_fac].sum()
-    
-    pct_fac_marzo = (fac_marzo / METAS["negocios_facturados"]) * 100 if METAS["negocios_facturados"] > 0 else 0
-    pct_fac_abril = (fac_abril / METAS["negocios_facturados"]) * 100 if METAS["negocios_facturados"] > 0 else 0
-    pct_fac_mayo = (fac_mayo / METAS["negocios_facturados"]) * 100 if METAS["negocios_facturados"] > 0 else 0
-    pct_fac_junio = (fac_junio / METAS["negocios_facturados"]) * 100 if METAS["negocios_facturados"] > 0 else 0
-    pct_fac_julio = (fac_julio / METAS["negocios_facturados"]) * 100 if METAS["negocios_facturados"] > 0 else 0
-    pct_fac_agosto = (fac_agosto / METAS["negocios_facturados"]) * 100 if METAS["negocios_facturados"] > 0 else 0
-    pct_fac_septiembre = (fac_septiembre / METAS["negocios_facturados"]) * 100 if METAS["negocios_facturados"] > 0 else 0
-    
-    class_fac_marzo, val_class_fac_marzo = get_pct_class(pct_fac_marzo)
-    class_fac_abril, val_class_fac_abril = get_pct_class(pct_fac_abril)
-    class_fac_mayo, val_class_fac_mayo = get_pct_class(pct_fac_mayo)
-    class_fac_junio, val_class_fac_junio = get_pct_class(pct_fac_junio)
-    class_fac_julio, val_class_fac_julio = get_pct_class(pct_fac_julio)
-    class_fac_agosto, val_class_fac_agosto = get_pct_class(pct_fac_agosto)
-    class_fac_septiembre, val_class_fac_septiembre = get_pct_class(pct_fac_septiembre)
-
-    meses_fac = [
-        ("MAR", fac_marzo, pct_fac_marzo, class_fac_marzo, val_class_fac_marzo, False),
-        ("ABR", fac_abril, pct_fac_abril, class_fac_abril, val_class_fac_abril, False),
-        ("MAY", fac_mayo, pct_fac_mayo, class_fac_mayo, val_class_fac_mayo, False),
-        ("JUN", fac_junio, pct_fac_junio, class_fac_junio, val_class_fac_junio, False),
-        ("JUL", fac_julio, pct_fac_julio, class_fac_julio, val_class_fac_julio, False),
-        ("AGO", fac_agosto, pct_fac_agosto, class_fac_agosto, val_class_fac_agosto, False),
-        ("SEP", fac_septiembre, pct_fac_septiembre, class_fac_septiembre, val_class_fac_septiembre, True),
-    ]
-    meses_fac_html = "".join(
-        (
-            '<div class="kpi-month-card' + (' is-latest' if es_ultimo else '') + '">'
-            f'<div class="kpi-month-name">{mes}'
-            + ('<span class="kpi-latest-badge">CERRADO</span>' if es_ultimo else '')
-            + '</div>'
-            + '<div class="kpi-month-metrics">'
-            + f'<div class="kpi-month-metric"><span>Real</span><strong>{format_currency(real)}</strong></div>'
-            + f'<div class="kpi-month-metric {pct_class}"><span>Cumpl.</span><strong class="{value_class}">{pct:.0f}%</strong></div>'
-            + '</div></div>'
-        )
-        for mes, real, pct, pct_class, value_class, es_ultimo in meses_fac
+    valores_facturados = {
+        month: df_fac[columnas_facturacion[month]].map(kpi_amount).fillna(0).sum()
+        if month in columnas_facturacion else None
+        for month in KPI_MONTH_NAMES
+    }
+    facturacion_por_mes = {
+        month: kpi_billing_detail(df_fac, columnas_facturacion.get(month))
+        for month in KPI_MONTH_NAMES
+    }
+    meses_facturados = [month for month, value in valores_facturados.items() if value is not None]
+    total_facturado = sum(valores_facturados[month] for month in meses_facturados)
+    promedio_facturado = total_facturado / len(meses_facturados) if meses_facturados else 0
+    ultimo_facturado = max(meses_facturados)
+    anterior = valores_facturados.get(ultimo_facturado - 1)
+    variacion = ((valores_facturados[ultimo_facturado] / anterior) - 1) * 100 if anterior else None
+    variacion_texto = f"{variacion:+.0f}%" if variacion is not None else "—"
+    comparacion = f"{KPI_MONTH_NAMES[ultimo_facturado][:3].capitalize()} vs. {KPI_MONTH_NAMES[ultimo_facturado - 1][:3].capitalize()}"
+    resumen_facturacion = (
+        '<div class="kpi-billing-summary">'
+        f'<div class="kpi-billing-summary-item"><span>Total Mar–{KPI_MONTH_NAMES[ultimo_facturado][:3].capitalize()}</span><strong>{format_currency(total_facturado)}</strong></div>'
+        f'<div class="kpi-billing-summary-item"><span>Promedio mensual</span><strong>{format_currency(promedio_facturado)}</strong></div>'
+        f'<div class="kpi-billing-summary-item"><span>{comparacion}</span><strong class="{"positive" if variacion is not None and variacion >= 0 else ""}">{variacion_texto}</strong></div>'
+        '</div>'
     )
+    render_metric_card(
+        "Negocios facturados atribuidos a mercadeo", METAS["negocios_facturados"],
+        valores_facturados, format_currency, billing=True, summary=resumen_facturacion,
+    )
+    render_detail_buttons("fac", facturacion_por_mes, valores_facturados, show_detalle_facturacion)
 
-    fac_periodo_total = sum(real for _, real, *_ in meses_fac)
-    fac_promedio = fac_periodo_total / len(meses_fac) if meses_fac else 0
-    variacion_fac_septiembre = ((fac_septiembre / fac_agosto) - 1) * 100 if fac_agosto else 0
-    
-    st.markdown(f"""
-    <div class="kpi-card-mkt kpi-billing-card">
-        <div class="kpi-mkt-header">
-            <div class="kpi-billing-title-wrap">
-                <div class="kpi-mkt-title">Negocios facturados atribuidos a mercadeo</div>
-                <span class="kpi-audited-badge">✓ Datos auditados</span>
-            </div>
-            <div class="kpi-mkt-meta">Septiembre cerrado · Meta: {format_currency(METAS['negocios_facturados'])}</div>
-        </div>
-        <div class="kpi-mkt-values">
-            <div class="kpi-mkt-box">
-                <div class="kpi-mkt-label">Meta</div>
-                <div class="kpi-mkt-value">{format_currency(METAS['negocios_facturados'])}</div>
-            </div>
-            {meses_fac_html}
-        </div>
-        <div class="kpi-billing-summary">
-            <div class="kpi-billing-summary-item"><span>Total Mar–Sep</span><strong>{format_currency(fac_periodo_total)}</strong></div>
-            <div class="kpi-billing-summary-item"><span>Promedio mensual</span><strong>{format_currency(fac_promedio)}</strong></div>
-            <div class="kpi-billing-summary-item"><span>Sep vs. Ago</span><strong class="{'positive' if variacion_fac_septiembre >= 0 else ''}">{variacion_fac_septiembre:+.0f}%</strong></div>
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-    
-    # Botones detalle Facturación
-    c1, c2, c3, c4, c5, c6, c7 = st.columns(7)
-    with c1:
-        if st.button("🔍 Ver detalle Marzo", key="btn_fac_mar", use_container_width=True):
-            df_mar_fac = kpi_billing_detail(df_fac, col_marzo_fac)
-            show_detalle_facturacion("marzo", df_mar_fac)
-    with c2:
-        if st.button("🔍 Ver detalle Abril", key="btn_fac_abr", use_container_width=True):
-            df_abr_fac = kpi_billing_detail(df_fac, col_abril_fac)
-            show_detalle_facturacion("abril", df_abr_fac)
-    with c3:
-        if st.button("🔍 Ver detalle Mayo", key="btn_fac_may", use_container_width=True):
-            df_may_fac = kpi_billing_detail(df_fac, col_mayo_fac)
-            show_detalle_facturacion("mayo", df_may_fac)
-    with c4:
-        if st.button("🔍 Ver detalle Junio", key="btn_fac_jun", use_container_width=True):
-            df_jun_fac = kpi_billing_detail(df_fac, col_junio_fac)
-            show_detalle_facturacion("junio", df_jun_fac)
-    with c5:
-        if st.button("🔍 Ver detalle Julio", key="btn_fac_jul", use_container_width=True):
-            df_jul_fac = kpi_billing_detail(df_fac, col_julio_fac)
-            show_detalle_facturacion("julio", df_jul_fac)
-    with c6:
-        if st.button("🔍 Ver detalle Agosto", key="btn_fac_ago", use_container_width=True):
-            df_ago_fac = kpi_billing_detail(df_fac, col_agosto_fac)
-            show_detalle_facturacion("agosto", df_ago_fac)
-    with c7:
-        if st.button("🔍 Ver detalle Septiembre", key="btn_fac_sep", use_container_width=True):
-            df_sep_fac = kpi_billing_detail(df_fac, col_septiembre_fac)
-            show_detalle_facturacion("septiembre", df_sep_fac)
-    
-    st.markdown("<br>", unsafe_allow_html=True)
-    
-    # === TABLA DETALLE (OPCIONAL) ===
-    st.markdown("<br>", unsafe_allow_html=True)
     with st.expander("📋 Ver datos de Leads (Google Sheets)"):
         st.caption("Cada botón de detalle muestra los registros del mes seleccionado.")
         kpi_records_table(df_leads_raw, "0-136")
@@ -2183,13 +1899,10 @@ def show_detalle_leads_mes(mes, df_filtrado):
     st.caption(f"{mes.capitalize()} {KPI_YEAR} · LEADS")
     total = kpi_lead_total(mes, df_filtrado)
     st.metric("Leads nuevos", total)
-    desglose = kpi_lead_breakdown(df_filtrado)
-    sin_clasificar = desglose["unknown"] + max(0, total - len(df_filtrado))
+    desglose = kpi_lead_breakdown(df_filtrado, total)
     detalle = f'in: {desglose["in"]}, out: {desglose["out"]}'
-    if sin_clasificar:
-        detalle += f", sin clasificar: {sin_clasificar}"
     st.caption(detalle)
-    st.caption("Por asesor registrado: Angie Trujillo = inbound; Daniel Meriño = outbound.")
+    st.caption("Por asesor registrado: Angie Trujillo = inbound; Daniel y los demás = outbound.")
     if total > len(df_filtrado):
         st.info(
             f"{len(df_filtrado)} registros disponibles en Sheets + "
@@ -2224,15 +1937,24 @@ def show_detalle_cotizaciones(mes, df_filtrado):
     st.caption(f"{mes.capitalize()} {KPI_YEAR} · COTIZACIONES")
     value_col = kpi_column(df_filtrado, "Valor")
     amounts = df_filtrado[value_col].map(kpi_amount) if value_col is not None else pd.Series(dtype=float)
-    c1, c2, c3 = st.columns(3)
+    outbound_mask = kpi_quote_outbound_mask(df_filtrado)
+    outbound_amount = kpi_quote_outbound_amount(df_filtrado)
+    detalle = df_filtrado.copy()
+    detalle["Dirección mercadeo"] = outbound_mask.map({True: "outbound", False: ""})
+    c1, c2, c3, c4 = st.columns(4)
     c1.metric("Negocios", len(df_filtrado))
     c2.metric("Con valor", int((amounts.notna() & amounts.ne(0)).sum()))
     c3.metric("Valor cotizado", kpi_cop(amounts.sum()))
+    c4.metric("Outbound identificado", kpi_cop(outbound_amount))
     if df_filtrado.empty:
         st.info("No hay negocios de este mes en la fuente disponible.")
     else:
-        kpi_records_table(df_filtrado, "0-3")
-    st.caption("La fecha de atribución determina el mes del KPI. Los importes vacíos se conservan sin valor.")
+        kpi_records_table(detalle, "0-3")
+    st.caption(
+        "La fecha de atribución determina el mes del KPI. Sólo el origen literal "
+        "«Prospección mercadeo» se marca como outbound; los demás orígenes históricos "
+        "no se infieren como inbound. Los importes vacíos se conservan sin valor."
+    )
     kpi_source_link("COTIZACIONES")
 
 @st.dialog("💵 Detalle: Negocios facturados", width="large")
