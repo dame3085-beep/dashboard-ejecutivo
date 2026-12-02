@@ -1405,9 +1405,6 @@ def render_kpis_mercadeo():
         grid-template-columns: 108px repeat(8, minmax(0, 1fr));
         gap: 8px;
     }
-    .kpi-quote-months-grid {
-        grid-template-columns: 108px repeat(9, minmax(0, 1fr));
-    }
     .kpi-months-grid > .kpi-mkt-box .kpi-mkt-value {
         font-size: 22px;
         white-space: nowrap;
@@ -1655,7 +1652,7 @@ def render_kpis_mercadeo():
     }
     cotizaciones_por_mes = {
         month: df_cot[df_cot["mes_nombre"] == name]
-        for month, name in KPI_QUOTE_MONTH_NAMES.items()
+        for month, name in KPI_MONTH_NAMES.items()
     }
 
     # Octubre no se presenta como un cero mientras aún no haya registros fuente.
@@ -1677,9 +1674,8 @@ def render_kpis_mercadeo():
         month: frame[col_valor_cot].sum() if col_valor_cot else 0
         for month, frame in cotizaciones_por_mes.items()
     }
-    for month in (10, 11):
-        if cotizaciones_por_mes[month].empty or col_valor_cot is None:
-            valores_cotizados[month] = None
+    if cotizaciones_por_mes[ultimo_mes].empty or col_valor_cot is None:
+        valores_cotizados[ultimo_mes] = None
 
     octubre_completo = (
         valores_leads[ultimo_mes] is not None
@@ -1833,18 +1829,8 @@ def render_kpis_mercadeo():
     render_metric_card(
         "Negocios cotizados generados por mercadeo", METAS["negocios_cotizados"],
         valores_cotizados, format_currency, detalles_cotizados,
-        month_names=KPI_QUOTE_MONTH_NAMES,
-        badges={11: "PARCIAL"},
-        meta_text=(
-            "Noviembre parcial · Aportaciones cargadas; no cierre mensual · "
-            f"Meta: {format_currency(METAS['negocios_cotizados'])}"
-        ),
-        grid_class="kpi-quote-months-grid",
     )
-    render_detail_buttons(
-        "cot", cotizaciones_por_mes, valores_cotizados, show_detalle_cotizaciones,
-        month_names=KPI_QUOTE_MONTH_NAMES,
-    )
+    render_detail_buttons("cot", cotizaciones_por_mes, valores_cotizados, show_detalle_cotizaciones)
 
     # Los meses históricos deben existir; octubre puede permanecer pendiente hasta
     # que se agregue su columna, sin borrar ni presentar como cero los anteriores.
