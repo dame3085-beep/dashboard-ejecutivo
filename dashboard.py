@@ -1818,17 +1818,9 @@ def render_kpis_mercadeo():
     )
     render_detail_buttons("conv", leads_por_mes, valores_conversion, show_detalle_conversion)
 
-    detalles_cotizados = {}
-    for month, frame in cotizaciones_por_mes.items():
-        if kpi_quote_outbound_mask(frame).any():
-            detalles_cotizados[month] = (
-                '<small class="kpi-month-detail" '
-                'title="Origen de negocio exacto: Prospección mercadeo">'
-                f'out identificado: {kpi_cop(kpi_quote_outbound_amount(frame))}</small>'
-            )
     render_metric_card(
         "Negocios cotizados generados por mercadeo", METAS["negocios_cotizados"],
-        valores_cotizados, format_currency, detalles_cotizados,
+        valores_cotizados, format_currency,
     )
     render_detail_buttons("cot", cotizaciones_por_mes, valores_cotizados, show_detalle_cotizaciones)
 
@@ -1924,14 +1916,12 @@ def show_detalle_cotizaciones(mes, df_filtrado):
     value_col = kpi_column(df_filtrado, "Valor")
     amounts = df_filtrado[value_col].map(kpi_amount) if value_col is not None else pd.Series(dtype=float)
     outbound_mask = kpi_quote_outbound_mask(df_filtrado)
-    outbound_amount = kpi_quote_outbound_amount(df_filtrado)
     detalle = df_filtrado.copy()
     detalle["Dirección mercadeo"] = outbound_mask.map({True: "outbound", False: ""})
-    c1, c2, c3, c4 = st.columns(4)
+    c1, c2, c3 = st.columns(3)
     c1.metric("Negocios", len(df_filtrado))
     c2.metric("Con valor", int((amounts.notna() & amounts.ne(0)).sum()))
     c3.metric("Valor cotizado", kpi_cop(amounts.sum()))
-    c4.metric("Outbound identificado", kpi_cop(outbound_amount))
     if df_filtrado.empty:
         st.info("No hay negocios de este mes en la fuente disponible.")
     else:
